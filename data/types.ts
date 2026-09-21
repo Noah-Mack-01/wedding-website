@@ -209,6 +209,22 @@ export interface AttendeeResponse {
   dietary_restrictions: string | null;
 }
 
+/**
+ * A guest's answer as held by the RSVP form. `''` means the control has not
+ * been touched (also how a stored `null` renders); `'unsure'` means the guest
+ * deliberately deferred. Both persist as `null`.
+ */
+export type RsvpChoice = 'yes' | 'no' | 'unsure' | '';
+
+/**
+ * Outcome of a submission: whether every attendee on the invite has now
+ * answered the wedding question, and the names of those who have not.
+ */
+export interface RsvpSubmitResult {
+  completed: boolean;
+  pending: string[];
+}
+
 /** A lightweight search result: one invite plus the names on it. */
 export interface InviteMatch {
   id: string;

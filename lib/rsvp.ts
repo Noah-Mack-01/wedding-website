@@ -1,6 +1,12 @@
 import 'server-only';
 import { getSupabase } from './supabase';
-import type { Attendee, AttendeeResponse, Invite, InviteMatch } from '@/data/types';
+import type {
+  Attendee,
+  AttendeeResponse,
+  Invite,
+  InviteMatch,
+  RsvpSubmitResult,
+} from '@/data/types';
 
 // Invite ids are the pre-generated text codes (see the invites table). Accept
 // a permissive but bounded shape so a malformed URL param is rejected before
@@ -123,13 +129,36 @@ export async function searchInvites(rawQuery: string): Promise<InviteMatch[]> {
 }
 
 /**
- * Persist RSVP responses for an invitation.
+ * Derive whether an invitation is fully answered from its stored attendee
+ * rows. Only the wedding-attendance answer counts: an attending guest who is
+ * still undecided about the cocktail hour does not hold the invite open.
+ */
+export function deriveCompleteness(
+  rows: { name: string; going: boolean | null }[],
+): RsvpSubmitResult {
+  const pending = rows
+    .filter((r) => r.going === null)
+    .map((r) => r.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  return { completed: pending.length === 0, pending };
+}
+
+/**
+ * Persist RSVP responses for an invitation, which may be partial: an attendee
+ * whose answers are null is simply still undecided.
  *
  * Every write is scoped by BOTH the attendee id AND `invite_id = id`, so a
  * request can never modify rows belonging to a different invitation. Throws
  * if the id is invalid so the route handler can return a 404.
+ *
+ * Returns whether the invitation is now fully answered, so the caller can
+ * tell the guest what (if anything) is still outstanding.
  */
-export async function submitRsvp(rawId: string, responses: AttendeeResponse[]): Promise<void> {
+export async function submitRsvp(
+  rawId: string,
+  responses: AttendeeResponse[],
+): Promise<RsvpSubmitResult> {
   const id = rawId.trim();
   if (!isValidInviteId(id)) throw new Error('Invalid invite id');
 
@@ -157,10 +186,27 @@ export async function submitRsvp(rawId: string, responses: AttendeeResponse[]): 
     if (error) throw error;
   }
 
+  // Completeness is read back from the database rather than inferred from the
+  // request body: a payload can legitimately omit attendees, so only the
+  // stored rows can say whether anyone is still undecided. This also lets a
+  // resubmission that moves someone back to undecided reopen the invite.
+  const { data: storedRows, error: storedError } = await supabase
+    .from('attendees')
+    .select('name, going')
+    .eq('invite_id', id);
+
+  if (storedError) throw storedError;
+
+  const result = deriveCompleteness(
+    (storedRows ?? []) as { name: string; going: boolean | null }[],
+  );
+
   const { error: completeError } = await supabase
     .from('invites')
-    .update({ completed: true, last_updated: new Date().toISOString() })
+    .update({ completed: result.completed, last_updated: new Date().toISOString() })
     .eq('id', id);
 
   if (completeError) throw completeError;
+
+  return result;
 }

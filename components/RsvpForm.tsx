@@ -9,6 +9,8 @@ import {
   type Attendee,
   type AttendeeResponse,
   type Invite,
+  type RsvpChoice,
+  type RsvpSubmitResult,
 } from '@/data/types';
 
 interface RsvpFormProps {
@@ -16,7 +18,29 @@ interface RsvpFormProps {
   attendees: Attendee[];
 }
 
-type Choice = 'yes' | 'no' | '';
+/**
+ * `''` means the guest has not touched the control (also how a stored `null`
+ * renders); `'unsure'` means they deliberately deferred. Both persist as
+ * `null`, but keeping them apart stops a guest drifting into a deferral they
+ * never chose, and keeps the "who are we still waiting on" list honest.
+ */
+type Choice = RsvpChoice;
+
+/** Selectable answers, in display order. `''` is a state, not a choice. */
+const CHOICES = ['yes', 'no', 'unsure'] as const;
+type SelectableChoice = (typeof CHOICES)[number];
+
+const ATTENDING_LABEL_KEYS: Record<SelectableChoice, string> = {
+  yes: 'attendingYes',
+  no: 'attendingNo',
+  unsure: 'attendingUnsure',
+};
+
+const COCKTAIL_LABEL_KEYS: Record<SelectableChoice, string> = {
+  yes: 'cocktailYes',
+  no: 'cocktailNo',
+  unsure: 'cocktailUnsure',
+};
 
 interface ResponseValue {
   id: string;
@@ -35,13 +59,65 @@ function toChoice(value: boolean | null): Choice {
 function toBoolean(choice: Choice): boolean | null {
   if (choice === 'yes') return true;
   if (choice === 'no') return false;
-  return null;
+  return null; // '' and 'unsure' both mean "no answer yet"
+}
+
+interface ChoiceGroupProps {
+  name: string;
+  value: Choice;
+  labels: Record<SelectableChoice, string>;
+  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
+}
+
+function ChoiceGroup({ name, value, labels, onChange }: ChoiceGroupProps) {
+  return (
+    <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      {CHOICES.map((val) => (
+        <label
+          key={val}
+          className={`flex cursor-pointer items-center justify-center rounded-md border px-4 py-2 text-center text-body transition-colors ${
+            value === val
+              ? 'border-primary bg-muted text-primary'
+              : 'border-soft-apricot text-foreground hover:border-primary'
+          }`}
+        >
+          <input
+            type="radio"
+            name={name}
+            value={val}
+            checked={value === val}
+            onChange={onChange}
+            className="sr-only"
+          />
+          {labels[val]}
+        </label>
+      ))}
+    </div>
+  );
 }
 
 export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
   const t = useTranslations('rsvp');
-  const [submitted, setSubmitted] = useState(false);
+  const [result, setResult] = useState<RsvpSubmitResult | null>(null);
   const [submitError, setSubmitError] = useState(false);
+
+  // Derived from the loaded data, not from live form state, so the notice does
+  // not flicker while the guest is choosing. An untouched invite is pending for
+  // everyone by definition, which is not news -- only nag on a return visit.
+  const answeredAtLoad = attendees.filter((a) => a.going !== null).length;
+  const pendingAtLoad = attendees.length - answeredAtLoad;
+  const returningIncomplete = pendingAtLoad > 0 && answeredAtLoad > 0;
+
+  const attendingLabels: Record<SelectableChoice, string> = {
+    yes: t(ATTENDING_LABEL_KEYS.yes),
+    no: t(ATTENDING_LABEL_KEYS.no),
+    unsure: t(ATTENDING_LABEL_KEYS.unsure),
+  };
+  const cocktailLabels: Record<SelectableChoice, string> = {
+    yes: t(COCKTAIL_LABEL_KEYS.yes),
+    no: t(COCKTAIL_LABEL_KEYS.no),
+    unsure: t(COCKTAIL_LABEL_KEYS.unsure),
+  };
 
   const formik = useFormik<{ responses: ResponseValue[] }>({
     initialValues: {
@@ -54,21 +130,29 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
       })),
     },
     validationSchema: Yup.object({
-      responses: Yup.array().of(
-        Yup.object({
-          going: Yup.string().oneOf(['yes', 'no']).required(t('attendingRequired')),
-          attending_cocktail: Yup.string().when('going', {
-            is: 'yes',
-            then: (schema) =>
-              schema.oneOf(['yes', 'no']).required(t('cocktailRequired')),
-            otherwise: (schema) => schema.notRequired(),
+      responses: Yup.array()
+        .of(
+          Yup.object({
+            going: Yup.string()
+              .oneOf([...CHOICES], t('attendingRequired'))
+              .required(t('attendingRequired')),
+            attending_cocktail: Yup.string().when('going', {
+              is: 'yes',
+              then: (schema) =>
+                schema.oneOf([...CHOICES], t('cocktailRequired')).required(t('cocktailRequired')),
+              otherwise: (schema) => schema.notRequired(),
+            }),
+            dietary_restrictions: Yup.string().max(
+              DIETARY_RESTRICTIONS_MAX_LENGTH,
+              t('dietaryTooLong', { max: DIETARY_RESTRICTIONS_MAX_LENGTH }),
+            ),
           }),
-          dietary_restrictions: Yup.string().max(
-            DIETARY_RESTRICTIONS_MAX_LENGTH,
-            t('dietaryTooLong', { max: DIETARY_RESTRICTIONS_MAX_LENGTH }),
-          ),
-        }),
-      ),
+        )
+        // A form where everyone is deferred would write nothing but a
+        // timestamp, so require at least one real answer to send.
+        .test('at-least-one-answered', t('atLeastOneRequired'), (rows) =>
+          (rows ?? []).some((r) => r?.going === 'yes' || r?.going === 'no'),
+        ),
     }),
     onSubmit: async (values) => {
       setSubmitError(false);
@@ -89,107 +173,119 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ inviteId: invite.id, responses }),
         });
-        const data = (await res.json()) as { ok: boolean };
+        const data = (await res.json()) as { ok: boolean } & Partial<RsvpSubmitResult>;
         if (!res.ok || !data.ok) throw new Error('submit failed');
-        setSubmitted(true);
+        setResult({ completed: data.completed ?? true, pending: data.pending ?? [] });
       } catch {
         setSubmitError(true);
       }
     },
   });
 
-  if (submitted) {
+  if (result) {
     return (
       <div className="rounded-lg bg-white p-8 text-center shadow-sm">
-        <p className="text-heading font-semibold text-primary">{t('thankYou')}</p>
-        <p className="mt-2 text-body text-foreground">{t('confirmationMessage')}</p>
+        {result.completed ? (
+          <>
+            <p className="text-heading font-semibold text-primary">{t('thankYou')}</p>
+            <p className="mt-2 text-body text-foreground">{t('confirmationMessage')}</p>
+          </>
+        ) : (
+          <>
+            <p className="text-heading font-semibold text-primary">{t('partialThankYou')}</p>
+            <p className="mt-2 text-body text-foreground">
+              {t('partialConfirmationMessage', { names: result.pending.join(', ') })}
+            </p>
+            <p className="mt-2 text-body text-foreground">{t('returnToFinish')}</p>
+          </>
+        )}
       </div>
     );
   }
 
   const greetingName = attendees.map((a) => a.name).join(', ');
 
+  // Yup puts the array-level test's message on `errors.responses` as a plain
+  // string, and the per-attendee errors there as an array -- they never
+  // coexist, so narrow before indexing.
+  const responseErrors = Array.isArray(formik.errors.responses)
+    ? formik.errors.responses
+    : undefined;
+  const formLevelError =
+    typeof formik.errors.responses === 'string' ? formik.errors.responses : undefined;
+
   return (
     <form
       onSubmit={formik.handleSubmit}
       className="space-y-6 rounded-lg bg-white p-8 shadow-sm"
     >
+      {returningIncomplete && (
+        <p className="rounded-md bg-muted px-4 py-3 text-body text-primary">
+          {t('incompleteNotice', { count: pendingAtLoad })}
+        </p>
+      )}
+
       <p className="text-body text-foreground">{t('inviteGreeting', { name: greetingName })}</p>
 
       {formik.values.responses.map((r, i) => {
-        const fieldErrors = formik.errors.responses?.[i] as
-          | { going?: string; attending_cocktail?: string; dietary_restrictions?: string }
-          | undefined;
+        const entry = responseErrors?.[i];
+        const fieldErrors =
+          entry && typeof entry === 'object'
+            ? (entry as {
+                going?: string;
+                attending_cocktail?: string;
+                dietary_restrictions?: string;
+              })
+            : undefined;
         const fieldTouched = formik.touched.responses?.[i] as
           | { going?: boolean; attending_cocktail?: boolean; dietary_restrictions?: boolean }
           | undefined;
+        // Flag a deliberate deferral always, and an untouched control only on a
+        // return visit, so a fresh form is not covered in badges.
+        const needsAnswer = r.going === 'unsure' || (returningIncomplete && r.going === '');
 
         return (
           <div key={r.id} className="border-t border-soft-apricot pt-6 first:border-t-0 first:pt-0">
-            <p className="text-body font-semibold text-primary">{r.name}</p>
+            <p className="text-body font-semibold text-primary">
+              {r.name}
+              {needsAnswer && (
+                <span className="ml-2 font-normal italic text-foreground">
+                  {t('pendingBadge')}
+                </span>
+              )}
+            </p>
 
-            {/* Attending the wedding (required) */}
+            {/* Attending the wedding -- answerable, declinable, or deferrable */}
             <div className="mt-3">
               <label className="block text-body font-medium text-foreground">
                 {t('attendingLabel')}
               </label>
-              <div className="mt-2 flex gap-3">
-                {(['yes', 'no'] as const).map((val) => (
-                  <label
-                    key={val}
-                    className={`flex flex-1 cursor-pointer items-center justify-center rounded-md border px-4 py-2 text-body transition-colors ${
-                      r.going === val
-                        ? 'border-primary bg-muted text-primary'
-                        : 'border-soft-apricot text-foreground hover:border-primary'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name={`responses[${i}].going`}
-                      value={val}
-                      checked={r.going === val}
-                      onChange={formik.handleChange}
-                      className="sr-only"
-                    />
-                    {t(val === 'yes' ? 'attendingYes' : 'attendingNo')}
-                  </label>
-                ))}
-              </div>
+              <ChoiceGroup
+                name={`responses[${i}].going`}
+                value={r.going}
+                labels={attendingLabels}
+                onChange={formik.handleChange}
+              />
               {fieldTouched?.going && fieldErrors?.going && (
                 <p className="mt-1 text-body text-vibrant-coral">{fieldErrors.going}</p>
               )}
             </div>
 
-            {/* Shown only when attending */}
+            {/* Shown only when attending: an undecided guest has not made up
+                their mind about the cocktail hour either. */}
             {r.going === 'yes' && (
               <>
-                {/* Cocktail hour (required when attending) */}
+                {/* Cocktail hour (answer or defer) */}
                 <div className="mt-3">
                   <label className="block text-body font-medium text-foreground">
                     {t('cocktailLabel')}
                   </label>
-                  <div className="mt-2 flex gap-3">
-                    {(['yes', 'no'] as const).map((val) => (
-                      <label
-                        key={val}
-                        className={`flex flex-1 cursor-pointer items-center justify-center rounded-md border px-4 py-2 text-body transition-colors ${
-                          r.attending_cocktail === val
-                            ? 'border-primary bg-muted text-primary'
-                            : 'border-soft-apricot text-foreground hover:border-primary'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name={`responses[${i}].attending_cocktail`}
-                          value={val}
-                          checked={r.attending_cocktail === val}
-                          onChange={formik.handleChange}
-                          className="sr-only"
-                        />
-                        {t(val === 'yes' ? 'cocktailYes' : 'cocktailNo')}
-                      </label>
-                    ))}
-                  </div>
+                  <ChoiceGroup
+                    name={`responses[${i}].attending_cocktail`}
+                    value={r.attending_cocktail}
+                    labels={cocktailLabels}
+                    onChange={formik.handleChange}
+                  />
                   {fieldTouched?.attending_cocktail && fieldErrors?.attending_cocktail && (
                     <p className="mt-1 text-body text-vibrant-coral">
                       {fieldErrors.attending_cocktail}
@@ -227,6 +323,10 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
           </div>
         );
       })}
+
+      {formik.submitCount > 0 && formLevelError && (
+        <p className="text-body text-vibrant-coral">{formLevelError}</p>
+      )}
 
       {submitError && (
         <p className="text-body text-vibrant-coral">{t('submitError')}</p>

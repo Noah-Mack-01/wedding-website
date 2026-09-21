@@ -23,11 +23,15 @@ function parseResponses(input: unknown): AttendeeResponse[] | null {
     if (typeof dietary === 'string' && dietary.length > DIETARY_RESTRICTIONS_MAX_LENGTH) {
       return null;
     }
+    // Cocktail and dietary answers only mean anything for a guest who is
+    // coming. Normalize here rather than trusting the client to have cleared
+    // them: a declined or still-undecided guest stores null for both.
+    const attending = going === true;
     result.push({
       id: r.id,
       going: going as boolean | null,
-      attending_cocktail: cocktail as boolean | null,
-      dietary_restrictions: (dietary as string | null) ?? null,
+      attending_cocktail: attending ? (cocktail as boolean | null) : null,
+      dietary_restrictions: attending ? ((dietary as string | null) ?? null) : null,
     });
   }
   return result;
@@ -59,9 +63,20 @@ export async function POST(request: Request) {
     );
   }
 
+  // An empty array is well-formed but would write nothing while still
+  // recomputing the invite's completed flag, so reject it outright.
+  if (responses.length === 0) {
+    return NextResponse.json(
+      { ok: false, error: 'No responses' },
+      { status: 400 },
+    );
+  }
+
   try {
-    await submitRsvp(body.inviteId, responses);
-    return NextResponse.json({ ok: true });
+    const result = await submitRsvp(body.inviteId, responses);
+    // `completed` / `pending` let the client pick the right confirmation
+    // (fully answered vs. still waiting on someone) without a second request.
+    return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Submission failed';
     const status = message === 'Invalid invite id' ? 404 : 500;
