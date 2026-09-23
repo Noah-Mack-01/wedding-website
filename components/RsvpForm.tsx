@@ -19,27 +19,24 @@ interface RsvpFormProps {
 }
 
 /**
- * `''` means the guest has not touched the control (also how a stored `null`
- * renders); `'unsure'` means they deliberately deferred. Both persist as
- * `null`, but keeping them apart stops a guest drifting into a deferral they
- * never chose, and keeps the "who are we still waiting on" list honest.
+ * `''` means no answer: the guest has not picked one (also how a stored `null`
+ * renders). Leaving someone blank is valid -- a guest answers only for the
+ * people they can speak for -- and persists as `null`.
  */
 type Choice = RsvpChoice;
 
 /** Selectable answers, in display order. `''` is a state, not a choice. */
-const CHOICES = ['yes', 'no', 'unsure'] as const;
+const CHOICES = ['yes', 'no'] as const;
 type SelectableChoice = (typeof CHOICES)[number];
 
 const ATTENDING_LABEL_KEYS: Record<SelectableChoice, string> = {
   yes: 'attendingYes',
   no: 'attendingNo',
-  unsure: 'attendingUnsure',
 };
 
 const COCKTAIL_LABEL_KEYS: Record<SelectableChoice, string> = {
   yes: 'cocktailYes',
   no: 'cocktailNo',
-  unsure: 'cocktailUnsure',
 };
 
 interface ResponseValue {
@@ -59,7 +56,7 @@ function toChoice(value: boolean | null): Choice {
 function toBoolean(choice: Choice): boolean | null {
   if (choice === 'yes') return true;
   if (choice === 'no') return false;
-  return null; // '' and 'unsure' both mean "no answer yet"
+  return null; // '' means "no answer yet"
 }
 
 interface ChoiceGroupProps {
@@ -71,7 +68,7 @@ interface ChoiceGroupProps {
 
 function ChoiceGroup({ name, value, labels, onChange }: ChoiceGroupProps) {
   return (
-    <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
       {CHOICES.map((val) => (
         <label
           key={val}
@@ -111,12 +108,10 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
   const attendingLabels: Record<SelectableChoice, string> = {
     yes: t(ATTENDING_LABEL_KEYS.yes),
     no: t(ATTENDING_LABEL_KEYS.no),
-    unsure: t(ATTENDING_LABEL_KEYS.unsure),
   };
   const cocktailLabels: Record<SelectableChoice, string> = {
     yes: t(COCKTAIL_LABEL_KEYS.yes),
     no: t(COCKTAIL_LABEL_KEYS.no),
-    unsure: t(COCKTAIL_LABEL_KEYS.unsure),
   };
 
   const formik = useFormik<{ responses: ResponseValue[] }>({
@@ -133,9 +128,9 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
       responses: Yup.array()
         .of(
           Yup.object({
-            going: Yup.string()
-              .oneOf([...CHOICES], t('attendingRequired'))
-              .required(t('attendingRequired')),
+            // Blank is allowed: a guest answers only for the people they can
+            // speak for, and anyone left blank persists as `null`.
+            going: Yup.string().oneOf([...CHOICES, '']),
             attending_cocktail: Yup.string().when('going', {
               is: 'yes',
               then: (schema) =>
@@ -148,7 +143,7 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
             ),
           }),
         )
-        // A form where everyone is deferred would write nothing but a
+        // A form where everyone is blank would write nothing but a
         // timestamp, so require at least one real answer to send.
         .test('at-least-one-answered', t('atLeastOneRequired'), (rows) =>
           (rows ?? []).some((r) => r?.going === 'yes' || r?.going === 'no'),
@@ -225,7 +220,10 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
         </p>
       )}
 
-      <p className="text-body text-foreground">{t('inviteGreeting', { name: greetingName })}</p>
+      <div>
+        <p className="text-body text-foreground">{t('inviteGreeting', { name: greetingName })}</p>
+        <p className="mt-2 text-body text-foreground">{t('leaveBlankHint')}</p>
+      </div>
 
       {formik.values.responses.map((r, i) => {
         const entry = responseErrors?.[i];
@@ -240,22 +238,29 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
         const fieldTouched = formik.touched.responses?.[i] as
           | { going?: boolean; attending_cocktail?: boolean; dietary_restrictions?: boolean }
           | undefined;
-        // Flag a deliberate deferral always, and an untouched control only on a
-        // return visit, so a fresh form is not covered in badges.
-        const needsAnswer = r.going === 'unsure' || (returningIncomplete && r.going === '');
+        const answered = r.going !== '';
 
         return (
-          <div key={r.id} className="border-t border-soft-apricot pt-6 first:border-t-0 first:pt-0">
-            <p className="text-body font-semibold text-primary">
-              {r.name}
-              {needsAnswer && (
-                <span className="ml-2 font-normal italic text-foreground">
-                  {t('pendingBadge')}
-                </span>
+          <div key={r.id} className="rounded-md border border-soft-apricot p-5">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="text-body font-semibold text-primary">{r.name}</p>
+              {answered ? (
+                // Only `going` is reset: cocktail and dietary inputs are hidden
+                // (and sent as null) until they accept again, so a mistaken
+                // clear doesn't throw away a typed dietary note.
+                <button
+                  type="button"
+                  onClick={() => formik.setFieldValue(`responses[${i}].going`, '')}
+                  className="text-body text-foreground underline underline-offset-2 transition-colors hover:text-primary"
+                >
+                  {t('clearAnswer')}
+                </button>
+              ) : (
+                <span className="text-body italic text-foreground">{t('pendingBadge')}</span>
               )}
-            </p>
+            </div>
 
-            {/* Attending the wedding -- answerable, declinable, or deferrable */}
+            {/* Attending the wedding -- accept or decline, or leave blank */}
             <div className="mt-3">
               <label className="block text-body font-medium text-foreground">
                 {t('attendingLabel')}
@@ -271,11 +276,11 @@ export default function RsvpForm({ invite, attendees }: RsvpFormProps) {
               )}
             </div>
 
-            {/* Shown only when attending: an undecided guest has not made up
-                their mind about the cocktail hour either. */}
+            {/* Shown only when attending: nothing to ask a guest who is
+                declining or hasn't answered yet. */}
             {r.going === 'yes' && (
               <>
-                {/* Cocktail hour (answer or defer) */}
+                {/* Cocktail hour (required once attending) */}
                 <div className="mt-3">
                   <label className="block text-body font-medium text-foreground">
                     {t('cocktailLabel')}

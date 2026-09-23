@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { submitRsvp } from '@/lib/rsvp';
+import { getRequestMeta } from '@/lib/request-meta';
 import { DIETARY_RESTRICTIONS_MAX_LENGTH, type AttendeeResponse } from '@/data/types';
 
 interface RsvpRequestBody {
@@ -73,7 +74,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await submitRsvp(body.inviteId, responses);
+    const result = await submitRsvp(body.inviteId, responses, getRequestMeta(request));
     // `completed` / `pending` let the client pick the right confirmation
     // (fully answered vs. still waiting on someone) without a second request.
     return NextResponse.json({ ok: true, ...result });

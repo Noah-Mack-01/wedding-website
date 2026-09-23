@@ -2,9 +2,12 @@ import 'server-only';
 import { getSupabase } from './supabase';
 import type {
   Attendee,
+  AttendeeAuditInsert,
   AttendeeResponse,
+  AuditedField,
   Invite,
   InviteMatch,
+  RequestMeta,
   RsvpSubmitResult,
 } from '@/data/types';
 
@@ -144,6 +147,55 @@ export function deriveCompleteness(
   return { completed: pending.length === 0, pending };
 }
 
+const AUDITED_FIELDS: readonly AuditedField[] = [
+  'going',
+  'attending_cocktail',
+  'dietary_restrictions',
+];
+
+type StoredAnswers = Pick<Attendee, 'id' | AuditedField>;
+
+/**
+ * Diff submitted responses against the stored attendee rows and return one
+ * audit entry per attendee whose answers actually changed. Responses for ids
+ * not on this invite are dropped -- the invite-scoped update would match zero
+ * rows for them anyway.
+ */
+export function buildAuditEntries(
+  previous: StoredAnswers[],
+  responses: AttendeeResponse[],
+  ctx: { inviteId: string; submissionId: string; meta: RequestMeta },
+): AttendeeAuditInsert[] {
+  const stored = new Map(previous.map((p) => [p.id, p]));
+  const entries: AttendeeAuditInsert[] = [];
+
+  for (const r of responses) {
+    const prev = stored.get(r.id);
+    if (!prev) continue;
+
+    const changed = AUDITED_FIELDS.filter((f) => prev[f] !== r[f]);
+    if (changed.length === 0) continue;
+
+    entries.push({
+      submission_id: ctx.submissionId,
+      source: 'rsvp_api',
+      attendee_id: r.id,
+      invite_id: ctx.inviteId,
+      changed_fields: changed,
+      prev_going: prev.going,
+      prev_attending_cocktail: prev.attending_cocktail,
+      prev_dietary_restrictions: prev.dietary_restrictions,
+      new_going: r.going,
+      new_attending_cocktail: r.attending_cocktail,
+      new_dietary_restrictions: r.dietary_restrictions,
+      ip: ctx.meta.ip,
+      user_agent: ctx.meta.userAgent,
+    });
+  }
+
+  return entries;
+}
+
 /**
  * Persist RSVP responses for an invitation, which may be partial: an attendee
  * whose answers are null is simply still undecided.
@@ -152,12 +204,18 @@ export function deriveCompleteness(
  * request can never modify rows belonging to a different invitation. Throws
  * if the id is invalid so the route handler can return a 404.
  *
+ * Only attendees whose answers changed are written, and each change is
+ * recorded in `attendee_audit_log` with the requester's IP and user agent.
+ * The audit insert is a separate, best-effort query: if it fails the entries
+ * are logged server-side and the guest's RSVP still succeeds.
+ *
  * Returns whether the invitation is now fully answered, so the caller can
  * tell the guest what (if anything) is still outstanding.
  */
 export async function submitRsvp(
   rawId: string,
   responses: AttendeeResponse[],
+  meta: RequestMeta,
 ): Promise<RsvpSubmitResult> {
   const id = rawId.trim();
   if (!isValidInviteId(id)) throw new Error('Invalid invite id');
@@ -172,18 +230,46 @@ export async function submitRsvp(
   if (inviteError) throw inviteError;
   if (!invite) throw new Error('Invalid invite id');
 
-  for (const r of responses) {
-    const { error } = await supabase
-      .from('attendees')
-      .update({
-        going: r.going,
-        attending_cocktail: r.attending_cocktail,
-        dietary_restrictions: r.dietary_restrictions,
-      })
-      .eq('id', r.id)
-      .eq('invite_id', id); // scope: never touch another invite's rows
+  // Read the current answers before writing: they are the audit log's
+  // "previous" values, and let unchanged attendees skip the write entirely.
+  const { data: previousRows, error: previousError } = await supabase
+    .from('attendees')
+    .select('id, going, attending_cocktail, dietary_restrictions')
+    .eq('invite_id', id);
 
-    if (error) throw error;
+  if (previousError) throw previousError;
+
+  const entries = buildAuditEntries((previousRows ?? []) as StoredAnswers[], responses, {
+    inviteId: id,
+    submissionId: crypto.randomUUID(),
+    meta,
+  });
+
+  const written: AttendeeAuditInsert[] = [];
+  try {
+    for (const e of entries) {
+      const { error } = await supabase
+        .from('attendees')
+        .update({
+          going: e.new_going,
+          attending_cocktail: e.new_attending_cocktail,
+          dietary_restrictions: e.new_dietary_restrictions,
+        })
+        .eq('id', e.attendee_id)
+        .eq('invite_id', id); // scope: never touch another invite's rows
+
+      if (error) throw error;
+      written.push(e);
+    }
+  } finally {
+    // Audit whatever landed, even if a later update failed and is about to
+    // propagate -- those rows are changed either way.
+    if (written.length > 0) {
+      const { error: auditError } = await supabase.from('attendee_audit_log').insert(written);
+      if (auditError) {
+        console.error('[audit] insert failed', { error: auditError, entries: written });
+      }
+    }
   }
 
   // Completeness is read back from the database rather than inferred from the

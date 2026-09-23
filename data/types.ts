@@ -210,11 +210,10 @@ export interface AttendeeResponse {
 }
 
 /**
- * A guest's answer as held by the RSVP form. `''` means the control has not
- * been touched (also how a stored `null` renders); `'unsure'` means the guest
- * deliberately deferred. Both persist as `null`.
+ * A guest's answer as held by the RSVP form. `''` means no answer: either
+ * nothing picked this session or a stored `null`. It persists as `null`.
  */
-export type RsvpChoice = 'yes' | 'no' | 'unsure' | '';
+export type RsvpChoice = 'yes' | 'no' | '';
 
 /**
  * Outcome of a submission: whether every attendee on the invite has now
@@ -223,6 +222,32 @@ export type RsvpChoice = 'yes' | 'no' | 'unsure' | '';
 export interface RsvpSubmitResult {
   completed: boolean;
   pending: string[];
+}
+
+/** Who made an RSVP request, as seen by the API route. */
+export interface RequestMeta {
+  ip: string | null;
+  userAgent: string | null;
+}
+
+/** Attendee fields recorded in the audit log. */
+export type AuditedField = 'going' | 'attending_cocktail' | 'dietary_restrictions';
+
+/** Insert shape for `attendee_audit_log` (snake_case to match the table). */
+export interface AttendeeAuditInsert {
+  submission_id: string;
+  source: 'rsvp_api';
+  attendee_id: string;
+  invite_id: string;
+  changed_fields: AuditedField[];
+  prev_going: boolean | null;
+  prev_attending_cocktail: boolean | null;
+  prev_dietary_restrictions: string | null;
+  new_going: boolean | null;
+  new_attending_cocktail: boolean | null;
+  new_dietary_restrictions: string | null;
+  ip: string | null;
+  user_agent: string | null;
 }
 
 /** A lightweight search result: one invite plus the names on it. */
