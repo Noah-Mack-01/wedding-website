@@ -78,7 +78,7 @@
   },
   "rsvp": {
     "title": "RSVP",
-    "subtitle": "Por favor responde antes del 15 de diciembre de 2026",
+    "closedMessage": "El período para confirmar asistencia ha cerrado. Ya no aceptamos respuestas.",
     "searchLabel": "Encuentra tu invitación",
     "searchHelp": "Busca por tu nombre o correo electrónico.",
     "searchPlaceholder": "ej. Jane Smith",
