@@ -157,8 +157,8 @@ export default function InviteSearch({ invalid = false }: InviteSearchProps) {
             }
             placeholder={t('searchPlaceholder')}
             value={query}
-            disabled={navigating}
             onChange={(e) => {
+              setNavigating(false);
               setQuery(e.target.value);
               setActiveIndex(-1);
             }}
