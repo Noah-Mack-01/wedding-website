@@ -192,6 +192,7 @@ export interface Attendee {
   /** Accent- and case-folded form of `name`; a generated column, read-only. */
   normalized_name: string;
   email: string | null;
+  extended: boolean;
   going: boolean | null;
   attending_cocktail: boolean | null;
   /** Free-text dietary note; only captured for attending guests. */

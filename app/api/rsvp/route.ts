@@ -80,7 +80,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Submission failed';
-    const status = message === 'Invalid invite id' ? 404 : 500;
+    const status = message === 'Invalid invite id' ? 404 : message === 'RSVP extension required' ? 403 : 500;
     return NextResponse.json({ ok: false, error: message }, { status });
   }
 }

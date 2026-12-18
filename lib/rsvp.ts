@@ -66,7 +66,7 @@ export async function getInviteById(rawId: string): Promise<InviteWithAttendees 
   const { data: attendees, error: attendeesError } = await supabase
     .from('attendees')
     .select(
-      'id, invite_id, name, normalized_name, email, going, attending_cocktail, dietary_restrictions',
+      'id, invite_id, name, normalized_name, email, extended, going, attending_cocktail, dietary_restrictions',
     )
     .eq('invite_id', id)
     .order('name', { ascending: true });
@@ -234,12 +234,24 @@ export async function submitRsvp(
   // "previous" values, and let unchanged attendees skip the write entirely.
   const { data: previousRows, error: previousError } = await supabase
     .from('attendees')
-    .select('id, going, attending_cocktail, dietary_restrictions')
+    .select('id, extended, going, attending_cocktail, dietary_restrictions')
     .eq('invite_id', id);
 
   if (previousError) throw previousError;
 
-  const entries = buildAuditEntries((previousRows ?? []) as StoredAnswers[], responses, {
+  const storedAnswers = (previousRows ?? []) as (StoredAnswers & { extended: boolean })[];
+  const previousById = new Map(storedAnswers.map((row) => [row.id, row]));
+  const changedLockedResponse = responses.some((response) => {
+    const previous = previousById.get(response.id);
+    return (
+      previous &&
+      !previous.extended &&
+      AUDITED_FIELDS.some((field) => previous[field] !== response[field])
+    );
+  });
+  if (changedLockedResponse) throw new Error('RSVP extension required');
+
+  const entries = buildAuditEntries(storedAnswers, responses, {
     inviteId: id,
     submissionId: crypto.randomUUID(),
     meta,

@@ -12,22 +12,19 @@ interface Props {
 
 export default async function RsvpPage({ params, searchParams }: Props) {
   const { locale } = await params;
+  const { invite: inviteId } = await searchParams;
   setRequestLocale(locale);
 
   const t = await getTranslations('rsvp');
-  const { invite: inviteId } = await searchParams;
-
-  const result = inviteId ? await getInviteById(inviteId) : null;
+  const invitation = inviteId ? await getInviteById(inviteId) : null;
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6 lg:px-8">
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
-
-      {result ? (
-        <RsvpForm invite={result.invite} attendees={result.attendees} />
-      ) : (
-        <InviteSearch invalid={Boolean(inviteId)} />
-      )}
+      <PageHeader title={t('title')} subtitle={invitation ? undefined : t('closedMessage')} />
+      <div className="mt-8 space-y-8">
+        <InviteSearch invalid={Boolean(inviteId && !invitation)} />
+        {invitation && <RsvpForm invite={invitation.invite} attendees={invitation.attendees} />}
+      </div>
     </div>
   );
 }
