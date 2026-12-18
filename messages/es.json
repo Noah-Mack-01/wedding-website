@@ -78,7 +78,7 @@
   },
   "rsvp": {
     "title": "RSVP",
-    "closedMessage": "El período para confirmar asistencia ha cerrado. Ya no aceptamos respuestas.",
+    "closedMessage": "El plazo para confirmar asistencia ha cerrado y ya no podemos aceptar respuestas. ¡Esperamos celebrar contigo!",
     "searchLabel": "Encuentra tu invitación",
     "searchHelp": "Busca por tu nombre o correo electrónico.",
     "searchPlaceholder": "ej. Jane Smith",
