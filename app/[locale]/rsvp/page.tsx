@@ -23,7 +23,13 @@ export default async function RsvpPage({ params, searchParams }: Props) {
       <PageHeader title={t('title')} subtitle={invitation ? undefined : t('closedMessage')} />
       <div className="mt-8 space-y-8">
         <InviteSearch invalid={Boolean(inviteId && !invitation)} />
-        {invitation && <RsvpForm invite={invitation.invite} attendees={invitation.attendees} />}
+        {invitation && (
+          <RsvpForm
+            key={invitation.invite.id}
+            invite={invitation.invite}
+            attendees={invitation.attendees}
+          />
+        )}
       </div>
     </div>
   );
