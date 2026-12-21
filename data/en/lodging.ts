@@ -13,7 +13,7 @@ export const transportationInfo: TransportationInfo = {
   taxiConciergeTip:
     'We recommend coordinating your taxi pickups and drop-offs with your hotel concierge.',
   rideshareWarning:
-    'Uber and Lyft are not available in Playa del Carmen. Please plan to use taxis, hotel shuttles, or a rental car to get around.',
+    'Uber and Lyft are not available in Playa del Carmen. We recommend using the inDrive app for rides around town; taxis, hotel shuttles, and rental cars are also options.',
 };
 
 export const hotels: Hotel[] = [
